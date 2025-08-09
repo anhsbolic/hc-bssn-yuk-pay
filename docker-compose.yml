@@ -1,0 +1,150 @@
+version: '3.9'
+
+services:
+  yp_postgres:
+    image: postgres:15
+    container_name: yp_postgres
+    restart: always
+    environment:
+      POSTGRES_DB: workshopdb
+      POSTGRES_USER: workshop
+      POSTGRES_PASSWORD: secret
+    ports:
+      - '5432:5432'
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U workshop -d workshopdb']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal-net]
+
+  auth-svc:
+    build: ./services/auth-svc
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 8001
+      KEY_DIR: /keys
+      JWT_KID: auth-svc-key
+      JWT_ISS: auth-svc
+      ORDER_SECRET: order-secret
+      BILLING_SECRET: billing-secret
+    volumes:
+      - ./services/auth-svc/keys:/keys:ro
+    ports: ['8001:8001']
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:8001/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal-net]
+
+  order-svc:
+    build: ./services/order-svc
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 8002
+      AUTH_JWKS_URL: http://auth-svc:8001/api/.well-known/jwks.json
+      DB_HOST: yp_postgres
+      DB_PORT: 5432
+      DB_USER: workshop
+      DB_PASS: secret
+      DB_NAME: workshopdb
+    ports: ['8002:8002']
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:8002/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      yp_postgres:
+        condition: service_healthy
+      auth-svc:
+        condition: service_healthy
+    networks: [internal-net]
+
+  billing-svc:
+    build: ./services/billing-svc
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 8003
+      AUTH_BASE: http://auth-svc:8001
+      ORDER_BASE: http://order-svc:8002
+      YUKPAY_ENDPOINT: http://yukpay-sim:8004/payment-request
+      YUKPAY_SECRET: yukpay-secret
+      BILLING_ID: billing-svc
+      BILLING_SECRET: billing-secret
+      DB_HOST: yp_postgres
+      DB_PORT: 5432
+      DB_USER: workshop
+      DB_PASS: secret
+      DB_NAME: workshopdb
+      BILLING_CALLBACK_URL: http://billing-svc:8003/api/yukpay/callback
+    ports: ['8003:8003']
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:8003/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      yp_postgres:
+        condition: service_healthy
+      auth-svc:
+        condition: service_healthy
+      order-svc:
+        condition: service_healthy
+    networks: [internal-net]
+
+  yukpay-sim:
+    build:
+      context: ./services/yukpay-sim
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 8004
+      YUKPAY_SECRET: yukpay-secret
+      BILLING_CALLBACK_URL: http://billing-svc:8003/api/yukpay/callback
+    ports:
+      - '8004:8004'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:8004/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      billing-svc:
+        condition: service_healthy
+    networks: [internal-net]
+
+  kong:
+    image: kong:3.6
+    container_name: kong
+    restart: always
+    volumes:
+      - ./kong/kong.yaml:/usr/local/kong/declarative/kong.yaml:ro
+    environment:
+      KONG_DATABASE: 'off'
+      KONG_DECLARATIVE_CONFIG: /usr/local/kong/declarative/kong.yaml
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 'off'
+    ports:
+      - '8000:8000'
+    depends_on:
+      order-svc:
+        condition: service_healthy
+      billing-svc:
+        condition: service_healthy
+    networks: [internal-net]
+
+volumes:
+  pg_data:
+
+networks:
+  internal-net:

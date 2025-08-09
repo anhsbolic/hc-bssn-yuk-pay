@@ -1,0 +1,47 @@
+_format_version: "3.0"
+_transform: true
+
+services:
+  - name: order-svc
+    url: http://order-svc:8002
+    routes:
+      - name: order-route
+        paths:
+          - /api/orders
+        strip_path: false
+    plugins:
+      - name: jwt
+        config:
+          key_claim_name: iss # harus sama dengan 'iss' pada token user (auth-svc)
+          secret_is_base64: false
+          claims_to_verify:
+            - exp
+          run_on_preflight: false # jangan paksa JWT untuk OPTIONS
+
+  - name: billing-svc
+    url: http://billing-svc:8003
+    routes:
+      # internal create billing (divalidasi internal JWT di billing-svc)
+      - name: billing-create
+        paths:
+          - /api/billing
+        strip_path: false
+
+      # webhook YukPay -> billing-svc (HMAC diverifikasi di billing-svc)
+      - name: yukpay-webhook
+        paths:
+          - /api/yukpay/callback
+        strip_path: false
+    # (opsional) bisa tambahkan rate-limiting/ip-restriction per route di sini
+
+consumers:
+  - username: auth-issuer
+    custom_id: "auth-svc"
+    jwt_secrets:
+      - algorithm: RS256
+        key: "auth-svc" # harus persis dengan 'iss' di token
+        secret: "" # untuk memuaskan linter; tidak dipakai di RS256
+        rsa_public_key: |
+          -----BEGIN PUBLIC KEY-----
+          PASTE_PUBLIC_KEY_HERE
+          -----END PUBLIC KEY-----
